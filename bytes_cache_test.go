@@ -147,7 +147,7 @@ func TestBytesCacheLengthWithNilValue(t *testing.T) {
 
 func TestBytesCacheEviction(t *testing.T) {
 	cache := NewBytesCache(128, 256)
-	if cache.mask+1 != uint32(cap(cache.shards)) {
+	if want := cache.mask + 1; cache.shards != nil || want != uint32(len(cache.shardGroups)*bytesShardGroupSize) {
 		t.Fatalf("bad shard mask: %v", cache.mask)
 	}
 

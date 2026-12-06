@@ -48,9 +48,7 @@ func wyhash__wyr3(p wyhash_ptr, k wyhash_uptr) wyhash_u64 {
 }
 
 func wyhash__wyr9(p wyhash_ptr) wyhash_u64 {
-	b := (*[8]byte)(p)
-	return wyhash_u64(wyhash_u32(b[0])|wyhash_u32(b[1])<<8|wyhash_u32(b[2])<<16|wyhash_u32(b[3])<<24)<<32 |
-		wyhash_u64(wyhash_u32(b[4])|wyhash_u32(b[5])<<8|wyhash_u32(b[6])<<16|wyhash_u32(b[7])<<24)
+	return bits.RotateLeft64(binary.LittleEndian.Uint64((*[8]byte)(p)[:]), 32)
 }
 
 func wyhash_hash(data string, seed wyhash_u64) wyhash_u64 {

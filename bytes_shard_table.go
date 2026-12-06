@@ -31,20 +31,20 @@ func bytesNewTableSize(size uint32) (newsize uint32) {
 
 // tableInsert assigns an index to a key that the caller has established is absent.
 func (s *bytesshard) tableInsert(hash uint32, index uint32) {
-	subhash := hash >> dibBitSize
-	hdib := subhash<<dibBitSize | uint32(1)&maxDIB
+	hdib := hash>>dibBitSize<<dibBitSize | 1
 	mask := s.tableMask
-	i := subhash & mask
+	i := (hash >> dibBitSize) & mask
 	b0 := unsafe.Pointer(unsafe.SliceData(s.tableBuckets))
 	for {
 		b := (*bytesbucket)(unsafe.Add(b0, uintptr(i)*8))
-		if b.hdib&maxDIB == 0 {
+		bdib := b.hdib & maxDIB
+		if bdib == 0 {
 			b.hdib = hdib
 			b.index = index
 			s.tableLength++
 			return
 		}
-		if b.hdib&maxDIB < hdib&maxDIB {
+		if bdib < hdib&maxDIB {
 			hdib, b.hdib = b.hdib, hdib
 			index, b.index = b.index, index
 		}
@@ -105,11 +105,12 @@ func (s *bytesshard) tableDeleteIndex(hash uint32, index uint32) {
 	b0 := unsafe.Pointer(unsafe.SliceData(s.tableBuckets))
 	for {
 		b := (*bytesbucket)(unsafe.Add(b0, uintptr(i)*8))
-		if b.index == index {
+		bi := b.index
+		if bi == index {
 			s.tableDeleteByIndex(i)
 			return
 		}
-		if b.hdib&maxDIB == 0 {
+		if bi == 0 {
 			return
 		}
 		i = (i + 1) & mask
@@ -119,18 +120,17 @@ func (s *bytesshard) tableDeleteIndex(hash uint32, index uint32) {
 func (s *bytesshard) tableDeleteByIndex(i uint32) {
 	mask := s.tableMask
 	b0 := unsafe.Pointer(unsafe.SliceData(s.tableBuckets))
+	bpi := (*bytesbucket)(unsafe.Add(b0, uintptr(i)*8))
 	for {
-		pi := i
 		i = (i + 1) & mask
-		bpi := (*bytesbucket)(unsafe.Add(b0, uintptr(pi)*8))
 		bi := (*bytesbucket)(unsafe.Add(b0, uintptr(i)*8))
 		if bi.hdib&maxDIB <= 1 {
-			bpi.index = 0
-			bpi.hdib = 0
+			*(*uint64)(unsafe.Pointer(bpi)) = 0
 			break
 		}
 		bpi.index = bi.index
 		bpi.hdib = bi.hdib - 1
+		bpi = bi
 	}
 	s.tableLength--
 }

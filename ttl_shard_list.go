@@ -11,53 +11,57 @@ func (s *ttlshard[K, V]) listInit(size uint32) {
 	if len(s.list) == 0 {
 		s.list = make([]ttlnode[K, V], size)
 	}
-	list := s.list[:size]
-	for i := range list {
-		list[i].next = uint32(i) + 1
-		list[i].prev = uint32(i) - 1
+	if s.links == nil {
+		links := make([]lruLink, size)
+		s.links = unsafe.SliceData(links)
 	}
-	list[0].prev = size - 1
-	list[size-1].next = 0
+	links := unsafe.Slice(s.links, size)
+	for i := range links {
+		links[i].next = uint32(i) + 1
+		links[i].prev = uint32(i) - 1
+	}
+	links[0].prev = size - 1
+	links[size-1].next = 0
 }
 
 func (s *ttlshard[K, V]) listBack() uint32 {
-	return s.list[0].prev
+	return s.links.prev
 }
 
-func (s *ttlshard[K, V]) listMoveToFront(i uint32, nodei *ttlnode[K, V]) {
-	base := unsafe.Pointer(unsafe.SliceData(s.list))
-	root := (*ttlnode[K, V])(base)
+func (s *ttlshard[K, V]) listMoveToFront(i uint32) {
+	root := s.links
 	rootNext := root.next
 	if rootNext == i {
 		return
 	}
-
-	((*ttlnode[K, V])(unsafe.Add(base, uintptr(nodei.prev)*unsafe.Sizeof(s.list[0])))).next = nodei.next
-	((*ttlnode[K, V])(unsafe.Add(base, uintptr(nodei.next)*unsafe.Sizeof(s.list[0])))).prev = nodei.prev
-
-	nodei.prev = 0
-	nodei.next = rootNext
-
+	base := unsafe.Pointer(root)
+	linki := (*lruLink)(unsafe.Add(base, uintptr(i)*8))
+	prev, next := linki.prev, linki.next
+	((*lruLink)(unsafe.Add(base, uintptr(prev)*8))).next = next
+	((*lruLink)(unsafe.Add(base, uintptr(next)*8))).prev = prev
+	*linki = lruLink{next: rootNext}
 	root.next = i
-	((*ttlnode[K, V])(unsafe.Add(base, uintptr(rootNext)*unsafe.Sizeof(s.list[0])))).prev = i
+	((*lruLink)(unsafe.Add(base, uintptr(rootNext)*8))).prev = i
 }
 
-func (s *ttlshard[K, V]) listMoveToBack(i uint32, nodei *ttlnode[K, V]) {
-	base := unsafe.Pointer(unsafe.SliceData(s.list))
-	j := ((*ttlnode[K, V])(base)).prev
+func (s *ttlshard[K, V]) listMoveToBack(i uint32) {
+	base := unsafe.Pointer(s.links)
+	j := s.links.prev
 	if i == j {
 		return
 	}
 
-	at := (*ttlnode[K, V])(unsafe.Add(base, uintptr(j)*unsafe.Sizeof(s.list[0])))
+	linki := (*lruLink)(unsafe.Add(base, uintptr(i)*8))
+	at := (*lruLink)(unsafe.Add(base, uintptr(j)*8))
 	atNext := at.next
 
-	((*ttlnode[K, V])(unsafe.Add(base, uintptr(nodei.prev)*unsafe.Sizeof(s.list[0])))).next = nodei.next
-	((*ttlnode[K, V])(unsafe.Add(base, uintptr(nodei.next)*unsafe.Sizeof(s.list[0])))).prev = nodei.prev
+	prev, next := linki.prev, linki.next
+	((*lruLink)(unsafe.Add(base, uintptr(prev)*8))).next = next
+	((*lruLink)(unsafe.Add(base, uintptr(next)*8))).prev = prev
 
-	nodei.prev = j
-	nodei.next = atNext
+	linki.prev = j
+	linki.next = atNext
 
-	((*ttlnode[K, V])(unsafe.Add(base, uintptr(j)*unsafe.Sizeof(s.list[0])))).next = i
-	((*ttlnode[K, V])(unsafe.Add(base, uintptr(atNext)*unsafe.Sizeof(s.list[0])))).prev = i
+	at.next = i
+	((*lruLink)(unsafe.Add(base, uintptr(atNext)*8))).prev = i
 }

@@ -4,15 +4,21 @@ package lru
 
 import (
 	"sync"
+	"sync/atomic"
 	"unsafe"
 )
 
-// lrunode is a list of lru node, storing key-value pairs and related information
+// lrunode stores a cached key-value pair.
 type lrunode[K comparable, V any] struct {
 	key   K
-	next  uint32
-	prev  uint32
 	value V
+}
+
+// lruLink stores the doubly-linked list neighbors separately from key-value payloads
+// so recency updates stay dense in CPU cache without dirtying key/value cache lines.
+type lruLink struct {
+	next uint32
+	prev uint32
 }
 
 type lrubucket struct {
@@ -20,32 +26,52 @@ type lrubucket struct {
 	index uint32 // node index
 }
 
+type lruhot[K comparable, V any] struct {
+	hash  uint32
+	key   K
+	value V
+}
+
 // lrushard is an LRU partition contains a list and a hash table.
 type lrushard[K comparable, V any] struct {
-	mu sync.Mutex
-
-	// the hash table, with 20% extra spacer than the list for fewer conflicts.
-	tableBuckets []uint64 // []lrubucket
-	tableMask    uint32
-	tableLength  uint32
-	tableHasher  func(key unsafe.Pointer, seed uintptr) uintptr
-	tableSeed    uintptr
-
-	// the list of nodes
-	list []lrunode[K, V]
-
-	// stats
+	// Cache line 0 (bytes 0..63): mutated fields under mu + cold eviction metadata.
+	mu            sync.Mutex
+	hashKind      uint8
+	hasHot        bool
+	hotStreak     uint8
+	_             byte
+	tableMask     uint32
+	tableLength   uint32
 	statsGetCalls uint64
-	statsSetCalls uint64
 	statsMisses   uint64
+	statsSetCalls uint64
+	tableHasher   func(key unsafe.Pointer, seed uintptr) uintptr
+	tableSeed     uintptr
 
-	// padding
-	_ [24]byte
+	// Cache line 1 (bytes 64..127): read-only slice headers/pointers and lock-free hot pointer.
+	// Never written during normal Get/Set/Delete, so stays Shared (S) in L1 across all cores.
+	hot          atomic.Pointer[lruhot[K, V]]
+	links        *lruLink
+	tableBuckets []uint64 // []lrubucket
+	list         []lrunode[K, V]
 }
 
 func (s *lrushard[K, V]) Init(size uint32, hasher func(key unsafe.Pointer, seed uintptr) uintptr, seed uintptr) {
 	s.listInit(size)
 	s.tableInit(size, hasher, seed)
+}
+
+func (s *lrushard[K, V]) clearHotSlow() {
+	s.hot.Store(nil)
+	s.hasHot = false
+}
+
+func (s *lrushard[K, V]) promoteHot(hash uint32, key K, value V) {
+	s.hotStreak++
+	if s.hotStreak >= 8 {
+		s.hot.Store(&lruhot[K, V]{hash: hash, key: key, value: value})
+		s.hasHot = true
+	}
 }
 
 func (s *lrushard[K, V]) Get(hash uint32, key K) (value V, ok bool) {
@@ -55,23 +81,18 @@ func (s *lrushard[K, V]) Get(hash uint32, key K) (value V, ok bool) {
 
 	if index, node, exists := s.tableGet(hash, key); exists {
 		value = node.value
-		s.listMoveToFront(index, node)
+		if s.links.next != index {
+			s.listMoveToFront(index)
+			s.hotStreak = 0
+			if s.hasHot {
+				s.clearHotSlow()
+			}
+		} else if !s.hasHot {
+			s.promoteHot(hash, node.key, value)
+		}
 		ok = true
 	} else {
 		s.statsMisses++
-	}
-
-	s.mu.Unlock()
-
-	return
-}
-
-func (s *lrushard[K, V]) Peek(hash uint32, key K) (value V, ok bool) {
-	s.mu.Lock()
-
-	if _, node, exists := s.tableGet(hash, key); exists {
-		value = node.value
-		ok = true
 	}
 
 	s.mu.Unlock()
@@ -89,20 +110,36 @@ func (s *lrushard[K, V]) SetIfAbsent(hash uint32, key K, value V) (prev V, repla
 	}
 
 	s.statsSetCalls++
+	s.hotStreak = 0
+	if s.hasHot {
+		s.clearHotSlow()
+	}
 
-	// index := s.list_Back()
-	// node := &s.list[index]
-	index := s.list[0].prev
+	index := s.links.prev
 	node := (*lrunode[K, V])(unsafe.Add(unsafe.Pointer(unsafe.SliceData(s.list)), uintptr(index)*unsafe.Sizeof(s.list[0])))
 	evictedValue := node.value
 	if uint32(len(s.list)-1) <= s.tableLength {
-		s.tableDeleteIndex(uint32(s.tableHasher(noescape(unsafe.Pointer(&node.key)), s.tableSeed)), index)
+		var ehash uint32
+		if unsafe.Sizeof(key) == unsafe.Sizeof("") && s.hashKind == hashKindString {
+			es := *(*string)(noescape(unsafe.Pointer(&node.key)))
+			var fast bool
+			if ehash, fast = hashStringFast(es, uint64(s.tableSeed)); !fast {
+				ehash = hashStringSlow(es, uint64(s.tableSeed))
+			}
+		} else if unsafe.Sizeof(key) == 8 && s.hashKind == hashKindUint64 {
+			ehash = hashUint64(*(*uint64)(noescape(unsafe.Pointer(&node.key))), uint64(s.tableSeed))
+		} else if unsafe.Sizeof(key) == 4 && s.hashKind == hashKindUint32 {
+			ehash = hashUint32(*(*uint32)(noescape(unsafe.Pointer(&node.key))), uint64(s.tableSeed))
+		} else {
+			ehash = uint32(s.tableHasher(noescape(unsafe.Pointer(&node.key)), s.tableSeed))
+		}
+		s.tableDeleteIndex(ehash, index)
 	}
 
 	node.key = key
 	node.value = value
 	s.tableInsert(hash, index)
-	s.listMoveToFront(index, node)
+	s.listMoveToFront(index)
 	prev = evictedValue
 
 	s.mu.Unlock()
@@ -113,10 +150,14 @@ func (s *lrushard[K, V]) Set(hash uint32, key K, value V) (prev V, replaced bool
 	s.mu.Lock()
 
 	s.statsSetCalls++
+	s.hotStreak = 0
+	if s.hasHot {
+		s.clearHotSlow()
+	}
 
 	if index, node, exists := s.tableGet(hash, key); exists {
 		previousValue := node.value
-		s.listMoveToFront(index, node)
+		s.listMoveToFront(index)
 		node.value = value
 		prev = previousValue
 		replaced = true
@@ -125,21 +166,33 @@ func (s *lrushard[K, V]) Set(hash uint32, key K, value V) (prev V, replaced bool
 		return
 	}
 
-	// index := s.list_Back()
-	// node := &s.list[index]
-	index := s.list[0].prev
+	index := s.links.prev
 	node := (*lrunode[K, V])(unsafe.Add(unsafe.Pointer(unsafe.SliceData(s.list)), uintptr(index)*unsafe.Sizeof(s.list[0])))
 	evictedValue := node.value
 
 	// delete the old key if the list is full, note that the list length is size+1
 	if uint32(len(s.list)-1) < s.tableLength+1 {
-		s.tableDeleteIndex(uint32(s.tableHasher(noescape(unsafe.Pointer(&node.key)), s.tableSeed)), index)
+		var ehash uint32
+		if unsafe.Sizeof(key) == unsafe.Sizeof("") && s.hashKind == hashKindString {
+			es := *(*string)(noescape(unsafe.Pointer(&node.key)))
+			var fast bool
+			if ehash, fast = hashStringFast(es, uint64(s.tableSeed)); !fast {
+				ehash = hashStringSlow(es, uint64(s.tableSeed))
+			}
+		} else if unsafe.Sizeof(key) == 8 && s.hashKind == hashKindUint64 {
+			ehash = hashUint64(*(*uint64)(noescape(unsafe.Pointer(&node.key))), uint64(s.tableSeed))
+		} else if unsafe.Sizeof(key) == 4 && s.hashKind == hashKindUint32 {
+			ehash = hashUint32(*(*uint32)(noescape(unsafe.Pointer(&node.key))), uint64(s.tableSeed))
+		} else {
+			ehash = uint32(s.tableHasher(noescape(unsafe.Pointer(&node.key)), s.tableSeed))
+		}
+		s.tableDeleteIndex(ehash, index)
 	}
 
 	node.key = key
 	node.value = value
 	s.tableInsert(hash, index)
-	s.listMoveToFront(index, node)
+	s.listMoveToFront(index)
 	prev = evictedValue
 
 	s.mu.Unlock()
@@ -150,8 +203,12 @@ func (s *lrushard[K, V]) Delete(hash uint32, key K) (v V) {
 	s.mu.Lock()
 
 	if index, node, exists := s.tableDelete(hash, key); exists {
+		s.hotStreak = 0
+		if s.hasHot {
+			s.clearHotSlow()
+		}
 		value := node.value
-		s.listMoveToBack(index, node)
+		s.listMoveToBack(index)
 		node.value = v
 		v = value
 	}
