@@ -3,7 +3,6 @@
 package lru
 
 import (
-	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
@@ -32,7 +31,7 @@ type ttlhot[K comparable, V any] struct {
 // ttlshard is an LRU partition contains a list and a hash table.
 type ttlshard[K comparable, V any] struct {
 	// Cache line 0 (bytes 0..63): mutated fields under mu + cold eviction metadata.
-	mu            sync.Mutex
+	mu            spinlock
 	hashKind      uint8
 	sliding       bool
 	hasHot        bool
@@ -44,6 +43,7 @@ type ttlshard[K comparable, V any] struct {
 	statsSetCalls uint64
 	tableHasher   func(key unsafe.Pointer, seed uintptr) uintptr
 	tableSeed     uintptr
+	_             [8]byte
 
 	// Cache line 1 (bytes 64..127): read-only slice headers/pointers and lock-free hot pointer.
 	hot          atomic.Pointer[ttlhot[K, V]]

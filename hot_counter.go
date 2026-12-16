@@ -14,5 +14,6 @@ type hotCounter struct {
 
 func hotStripe() uintptr {
 	var x uintptr
-	return ((uintptr(noescape(unsafe.Pointer(&x))) >> 11) * 0x9e3779b97f4a7c15) >> 58
+	h := uint64(uintptr(noescape(unsafe.Pointer(&x)))) >> 11
+	return uintptr((h * 0x9e3779b97f4a7c15) >> 58)
 }

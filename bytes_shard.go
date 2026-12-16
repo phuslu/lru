@@ -3,7 +3,6 @@
 package lru
 
 import (
-	"sync"
 	"sync/atomic"
 	"unsafe"
 )
@@ -28,7 +27,7 @@ type byteshot struct {
 // bytesshard is an LRU partition contains a list and a hash table.
 type bytesshard struct {
 	// Cache line 0 (bytes 0..63): mutated fields under mu.
-	mu            sync.Mutex
+	mu            spinlock
 	hasHot        bool
 	hotStreak     uint8
 	_             [2]byte
@@ -37,7 +36,7 @@ type bytesshard struct {
 	statsGetCalls uint64
 	statsMisses   uint64
 	statsSetCalls uint64
-	_             [16]byte
+	_             [24]byte
 
 	// Cache line 1 (bytes 64..127): read-only slice headers/pointers and lock-free hot pointer.
 	hot          atomic.Pointer[byteshot]

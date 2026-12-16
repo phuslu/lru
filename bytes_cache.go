@@ -300,8 +300,8 @@ func (c *BytesCache) Stats() (stats Stats) {
 func hashBytes8To16(data []byte) uint64 {
 	n := len(data)
 	p := unsafe.Pointer(unsafe.SliceData(data))
-	a := (*(*uint64)(p) ^ wyhash__wyp0) | 1
-	b := *(*uint64)(unsafe.Add(p, n-8)) ^ wyhash__wyp1 ^ (uint64(n) << 56)
+	a := (wyhash__wyr8(p) ^ wyhash__wyp0) | 1
+	b := wyhash__wyr8(unsafe.Add(p, n-8)) ^ wyhash__wyp1 ^ (uint64(n) << 56)
 	hi, lo := bits.Mul64(a, b)
 	return hi ^ lo
 }
@@ -309,7 +309,7 @@ func hashBytes8To16(data []byte) uint64 {
 func hashBytes4To7(data []byte) uint64 {
 	n := len(data)
 	p := unsafe.Pointer(unsafe.SliceData(data))
-	a := (uint64(*(*uint32)(p)) | uint64(*(*uint32)(unsafe.Add(p, n-4)))<<32) ^ wyhash__wyp0
+	a := (wyhash__wyr4(p) | wyhash__wyr4(unsafe.Add(p, n-4))<<32) ^ wyhash__wyp0
 	hi, lo := bits.Mul64(a|1, uint64(n)^wyhash__wyp1)
 	return hi ^ lo
 }
@@ -334,8 +334,8 @@ func wyhashHashbytesSlow(data []byte, seed uint64) uint64 {
 	}
 	if uint(n-8) <= 8 {
 		p := unsafe.Pointer(unsafe.SliceData(data))
-		a := (*(*uint64)(p) ^ seed ^ wyhash__wyp0) | 1
-		b := *(*uint64)(unsafe.Add(p, n-8)) ^ seed ^ wyhash__wyp1 ^ (uint64(n) << 56)
+		a := (wyhash__wyr8(p) ^ seed ^ wyhash__wyp0) | 1
+		b := wyhash__wyr8(unsafe.Add(p, n-8)) ^ seed ^ wyhash__wyp1 ^ (uint64(n) << 56)
 		hi, lo := bits.Mul64(a, b)
 		return hi ^ lo
 	}
@@ -343,7 +343,7 @@ func wyhashHashbytesSlow(data []byte, seed uint64) uint64 {
 		p := unsafe.Pointer(unsafe.SliceData(data))
 		var a uint64
 		if n >= 4 {
-			a = uint64(*(*uint32)(p)) | uint64(*(*uint32)(unsafe.Add(p, n-4)))<<32
+			a = wyhash__wyr4(p) | wyhash__wyr4(unsafe.Add(p, n-4))<<32
 		} else {
 			a = uint64(*(*byte)(p))<<16 | uint64(*(*byte)(unsafe.Add(p, n>>1)))<<8 | uint64(*(*byte)(unsafe.Add(p, n-1)))
 		}
