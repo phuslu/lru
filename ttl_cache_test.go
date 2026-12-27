@@ -160,6 +160,25 @@ func TestTTLCacheSetIfAbsent(t *testing.T) {
 	}
 }
 
+func TestTTLCacheSetIfAbsentPromotesExpiredEntry(t *testing.T) {
+	setTTLClockForTest(t, 1000)
+	cache := NewTTLCache[string, int](2, WithShards[string, int](1))
+	cache.Set("a", 1, time.Second)
+	cache.Set("b", 2, 0)
+	advanceTTLClockForTest(t, 1)
+
+	if prev, replaced := cache.SetIfAbsent("a", 3, 0); !replaced || prev != 1 {
+		t.Fatalf("expected to replace expired a: prev=%d replaced=%v", prev, replaced)
+	}
+	// Reading a here would promote it and hide which entry the write made most recent.
+	if prev, replaced := cache.Set("c", 4, 0); replaced || prev != 2 {
+		t.Fatalf("expected to evict b: prev=%d replaced=%v", prev, replaced)
+	}
+	if v, ok := cache.Get("a"); !ok || v != 3 {
+		t.Fatalf("refreshed a should still be cached: value=%d ok=%v", v, ok)
+	}
+}
+
 func TestTTLCacheSetIfAbsentEvictsWhenFull(t *testing.T) {
 	cache := NewTTLCache[string, int](1, WithShards[string, int](1))
 

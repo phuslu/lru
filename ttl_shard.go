@@ -125,7 +125,7 @@ func (s *ttlshard[K, V]) Get(hash uint32, key K) (value V, ok bool) {
 func (s *ttlshard[K, V]) SetIfAbsent(hash uint32, key K, value V, ttl time.Duration) (prev V, replaced bool) {
 	s.mu.Lock()
 
-	if _, node, exists := s.tableGet(hash, key); exists {
+	if index, node, exists := s.tableGet(hash, key); exists {
 		prev = node.value
 		if node.expires == 0 {
 			s.mu.Unlock()
@@ -143,6 +143,7 @@ func (s *ttlshard[K, V]) SetIfAbsent(hash uint32, key K, value V, ttl time.Durat
 			s.clearHotSlow()
 		}
 
+		s.listMoveToFront(index)
 		node.value = value
 		if ttl > 0 {
 			node.ttl = uint32(uint64(ttl) / uint64(time.Second))
